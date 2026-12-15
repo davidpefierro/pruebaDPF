@@ -1,0 +1,83 @@
+name: ci
+
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  actions: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      SUPPRESS_LABEL_WARNING: "True"
+      OCPUS: "1"
+      MEM: "6"
+      SSH_KEY: ${{ github.workspace }}/key.pub
+      OCI_BIN: oci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: setup
+        run: pip install --quiet oci-cli
+
+      - name: config
+        env:
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_KEY: ${{ secrets.OCI_KEY }}
+        run: |
+          for v in OCI_USER OCI_TENANCY OCI_FINGERPRINT OCI_KEY; do
+            [ -n "${!v}" ] || { echo "::error::missing $v"; exit 1; }
+          done
+          mkdir -p ~/.oci
+          printf '%s\n' "$OCI_KEY" > ~/.oci/oci_api_key.pem
+          chmod 600 ~/.oci/oci_api_key.pem
+          cat > ~/.oci/config <<EOF
+          [DEFAULT]
+          user=$OCI_USER
+          fingerprint=$OCI_FINGERPRINT
+          tenancy=$OCI_TENANCY
+          region=eu-madrid-1
+          key_file=~/.oci/oci_api_key.pem
+          EOF
+          chmod 600 ~/.oci/config
+
+      - name: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = "true" ]; then
+            if [ $(( 10#$(date -u +%H) % 2 )) -ne 0 ] && [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+              exit 0
+            fi
+            export MAX_RONDAS=1 MAX_SEGUNDOS=0
+          else
+            export MAX_RONDAS=0 MAX_SEGUNDOS=3300
+          fi
+          ./run.sh > out.log 2>&1 || { tail -20 out.log; exit 1; }
+          echo "rounds: $(grep -c 'Ronda #' out.log)"
+
+      - name: notify
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f out.log ] || exit 0
+          if grep -q "¡CREADA" out.log; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "ok $(date -u '+%F %H:%M')" --body "done"
+          fi
+          if grep -qE "A1 conseguida|Ya existe una instancia A1" out.log; then
+            gh workflow disable ci.yml --repo "$GITHUB_REPOSITORY"
+          fi
