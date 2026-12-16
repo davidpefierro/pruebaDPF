@@ -54,6 +54,7 @@ jobs:
           chmod 600 ~/.oci/config
 
       - name: run
+        id: main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -80,4 +81,15 @@ jobs:
           fi
           if grep -qE "A1 conseguida|Ya existe una instancia A1" out.log; then
             gh workflow disable ci.yml --repo "$GITHUB_REPOSITORY"
+            touch .stop
           fi
+
+      - name: next
+        if: ${{ !cancelled() && steps.main.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f .stop ] && exit 0
+          [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = "true" ] && exit 0
+          sleep 30
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
